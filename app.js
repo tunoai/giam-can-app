@@ -53,6 +53,12 @@ const DEFAULT_STATE = {
 
 let state = JSON.parse(JSON.stringify(DEFAULT_STATE));
 
+// Firebase Storage đã khoá tải ảnh (lỗi 402) → ảnh món cũ lấy từ bản sao trong img/mon/
+const localLibImg = (url) => {
+    const m = /firebasestorage.*library%2F(\d{13}\w*)\.jpg/.exec(url || '');
+    return m ? `img/mon/${m[1]}.jpg` : url;
+};
+
 function normalize(raw) {
     const s = Object.assign(JSON.parse(JSON.stringify(DEFAULT_STATE)), raw || {});
     for (const key of ['user', 'profile', 'weight', 'nutrition', 'food', 'run', 'gym', 'goal']) {
@@ -67,6 +73,7 @@ function normalize(raw) {
     s.library = Array.isArray(libRaw)
         ? libRaw.map((x, i) => (x ? { ...x, _k: String(i) } : null)).filter(Boolean)
         : (libRaw && typeof libRaw === 'object' ? Object.entries(libRaw).filter(([, x]) => x).map(([k, x]) => ({ ...x, _k: k })) : []);
+    s.library.forEach((x) => { x.img = localLibImg(x.img); });
     s.food.log = s.food.log || {};
     for (const k of Object.keys(s.food.log)) s.food.log[k] = toArr(s.food.log[k]);
     s.food.favorites = toArr(s.food.favorites);
