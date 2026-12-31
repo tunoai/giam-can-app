@@ -327,8 +327,16 @@ async function gemini(parts, { json = true, temperature = 0.7, models = TEXT_MOD
 }
 
 // ---------- fal.ai: đọc ảnh và viết chữ (qua OpenRouter) ----------
+// Key fal.ai có dạng "mã-id:mã-bí-mật"; bỏ khoảng trắng, ngoặc và chữ thừa dính vào lúc copy
+function cleanFalKey(raw) {
+    const k = String(raw || '').replace(/[\s\u200b-\u200d\ufeff"'`]/g, '').replace(/^(export)?FAL_KEY=/i, '').replace(/^(Authorization:)?Key(?=[0-9a-f]{8}-)/i, '');
+    const joined = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})([0-9a-f]{32})$/i.exec(k); // copy 2 phần rời nhau
+    return joined ? `${joined[1]}:${joined[2]}` : k;
+}
+const FAL_KEY_ERRORS = ['FAL_FORMAT', 'FAL_WRONG'];
 const FAL_LLM_MODELS = ['google/gemini-2.5-flash', 'google/gemini-3.8-flash'];
 async function falText(parts, { json = true, temperature = 0.7, key = FAL_KEY } = {}) {
+    if (!/^[^:]+:[^:]+$/.test(key)) throw new Error('FAL_FORMAT');
     const images = parts.filter((p) => p.inlineData).map((p) => `data:${p.inlineData.mimeType};base64,${p.inlineData.data}`);
     const prompt = parts.map((p) => p.text || '').join('\n') + (json ? '\nChỉ trả về đúng JSON, không thêm chữ nào khác.' : '');
     let lastErr = null;
@@ -343,14 +351,14 @@ async function falText(parts, { json = true, temperature = 0.7, key = FAL_KEY } 
             if (!res.ok) {
                 const msg = typeof out.detail === 'string' ? out.detail : out.detail?.[0]?.msg || `HTTP ${res.status}`;
                 if (/balance|locked/i.test(msg)) throw new Error('FAL_BALANCE');
-                if (res.status === 401 || res.status === 403) throw new Error('BAD_KEY');
-                throw new Error('fal.ai: ' + msg);
+                if (res.status === 401) throw new Error('FAL_WRONG');
+                throw new Error(`fal.ai (${res.status}): ${msg}`);
             }
             const text = String(out.output || '').trim();
             if (!text) throw new Error('fal.ai không trả về nội dung');
             return json ? JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) : text;
         } catch (e) {
-            if (e.message === 'BAD_KEY' || e.message === 'FAL_BALANCE') throw e;
+            if (e.message === 'FAL_WRONG' || e.message === 'FAL_BALANCE') throw e;
             lastErr = e;
         }
     }
@@ -367,6 +375,8 @@ async function askAI(parts, opts) {
 }
 
 function aiErrorText(e) {
+    if (e.message === 'FAL_FORMAT') return 'Key fal.ai bị thiếu một nửa. Key đủ có dấu hai chấm ở giữa, dạng mã-id:mã-bí-mật. Trang fal.ai chỉ hiện đủ key một lần lúc vừa tạo, nên hãy tạo key mới rồi copy cả dòng.';
+    if (e.message === 'FAL_WRONG') return 'fal.ai không nhận key này. Có thể copy thiếu ký tự hoặc key đã bị xoá. Tạo key mới rồi dán lại cả dòng.';
     if (e.message === 'FAL_BALANCE') return 'Tài khoản fal.ai hết tiền hoặc bị khoá. Vào fal.ai nạp thêm rồi thử lại.';
     if (e.message === 'NO_KEY') return 'Chưa có API Key. Vào ảnh đại diện (góc trên) để nhập key fal.ai hoặc Gemini.';
     if (e.message === 'BAD_KEY') return 'API Key không hợp lệ. Kiểm tra lại trong Cài đặt.';
@@ -1139,7 +1149,7 @@ Trả về JSON: {"name":"","weight":0,"kcal":0,"macros":{"p":0,"c":0,"f":0},"it
         };
     } catch (e) {
         if ($('#scan-out') !== out) return;
-        const keyErr = e.message === 'NO_KEY' || e.message === 'BAD_KEY';
+        const keyErr = ['NO_KEY', 'BAD_KEY', ...FAL_KEY_ERRORS].includes(e.message);
         out.innerHTML = `<p>${esc(aiErrorText(e))}</p><div class="grid2">
             <button class="btn outline" data-act="food-add-today">Nhập tay</button>
             <button class="btn" id="sc-retry">${keyErr ? 'Nhập API Key' : 'Thử lại'}</button></div>`;
@@ -1850,7 +1860,7 @@ function openProfile() {
         </div>
         <div class="card">
             <div class="card-title">fal.ai API Key <small>${FAL_KEY ? '✅ Đã cài' : '⚠️ Chưa có'}</small></div>
-            <div class="row"><input class="input grow" id="pf-fal" type="password" placeholder="Dán fal.ai key…" value="${esc(FAL_KEY)}" autocomplete="off">
+            <div class="row"><input class="input grow" id="pf-fal" type="password" placeholder="mã-id:mã-bí-mật" value="${esc(FAL_KEY)}" autocomplete="off">
             <button class="btn ghost" id="pf-fal-test">Kiểm tra</button></div>
             <p class="small" id="pf-fal-out" style="margin:8px 0 0" hidden></p>
             <a class="small" href="https://fal.ai/dashboard/keys" target="_blank" rel="noopener" style="display:inline-block;margin-top:8px;color:var(--primary)">Lấy key ở fal.ai ↗</a>
@@ -1875,16 +1885,15 @@ function openProfile() {
         n.auto = $('#pf-auto').checked;
         if (n.auto) applyAutoTargets();
         else { n.kcalTarget = num($('#pf-kcal').value, 1800); n.proteinTarget = num($('#pf-p').value, 120); n.fatTarget = Math.round(n.kcalTarget * 0.25 / 9); n.carbTarget = Math.max(80, Math.round((n.kcalTarget - n.proteinTarget * 4 - n.fatTarget * 9) / 4)); }
-        FAL_KEY = cleanFalKey();
+        FAL_KEY = cleanFalKey($('#pf-fal').value);
         if (FAL_KEY) localStorage.setItem('fal_api_key', FAL_KEY); else localStorage.removeItem('fal_api_key');
         GEMINI_KEY = $('#pf-key').value.trim();
         if (GEMINI_KEY) localStorage.setItem('gemini_api_key', GEMINI_KEY); else localStorage.removeItem('gemini_api_key');
         save('user', 'profile', 'weight', 'nutrition');
         closeSheet(); toast('Đã lưu cài đặt'); render();
     };
-    const cleanFalKey = () => $('#pf-fal').value.trim().replace(/^Key\s+/i, '');
     $('#pf-fal-test').onclick = async () => {
-        const out = $('#pf-fal-out'), btn = $('#pf-fal-test'), key = cleanFalKey();
+        const out = $('#pf-fal-out'), btn = $('#pf-fal-test'), key = cleanFalKey($('#pf-fal').value);
         out.hidden = false;
         if (!key) { out.textContent = 'Dán key vào ô trên trước đã.'; return; }
         btn.disabled = true; out.textContent = 'Đang kiểm tra…';
