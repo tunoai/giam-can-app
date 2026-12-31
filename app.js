@@ -345,9 +345,11 @@ function recentDishes(days = 3) {
 }
 
 // ---------- Ảnh ----------
-function pickImage() {
+function pickImage(camera = false) {
     return new Promise((resolve) => {
         const input = $('#file-input');
+        // capture → điện thoại mở thẳng camera sau thay vì hỏi chọn ảnh
+        if (camera) input.setAttribute('capture', 'environment'); else input.removeAttribute('capture');
         input.value = '';
         input.multiple = false;
         input.onchange = () => resolve(input.files[0] || null);
@@ -358,6 +360,7 @@ function pickImages() {
     return new Promise((resolve) => {
         const input = $('#file-input');
         input.value = '';
+        input.removeAttribute('capture');
         input.multiple = true;
         input.onchange = () => resolve([...input.files]);
         input.click();
@@ -513,6 +516,23 @@ function goalHero() {
         <span class="small" style="opacity:.85">${text}</span></div></div>`;
 }
 
+// Khối đầu trang chủ: quét món ăn để đo calo
+function scanHero() {
+    return `<div class="scan-hero">
+        <button class="scan-frame" data-act="scan" data-src="camera" aria-label="Mở camera chụp món ăn">
+            <i class="scan-corner tl"></i><i class="scan-corner tr"></i><i class="scan-corner bl"></i><i class="scan-corner br"></i>
+            <span class="scan-shutter"><i data-lucide="camera"></i></span>
+            <b>Quét món ăn, đo calo</b>
+            <span>Chụp đĩa đồ ăn, AI tính calo và đạm cho bạn</span>
+        </button>
+        <div class="grid2">
+            <button class="btn" data-act="scan" data-src="gallery"><i data-lucide="image"></i>Chọn ảnh</button>
+            <button class="btn" data-act="food-add-today"><i data-lucide="pencil"></i>Nhập tay</button>
+        </div>
+        ${GEMINI_KEY ? '' : `<button class="scan-key" data-act="profile"><i data-lucide="key-round"></i><span class="grow">Cần Gemini API Key để quét. Chạm để nhập</span><i data-lucide="chevron-right"></i></button>`}
+    </div>`;
+}
+
 function renderToday() {
     const iso = todayKey();
     const eaten = totals(iso), planned = totals(iso, true), t = T();
@@ -547,13 +567,7 @@ function renderToday() {
 
     const last7 = Array.from({ length: 7 }, (_, i) => addDays(iso, i - 6));
     return `
-    ${goalHero()}
-
-    <button class="ai-cta" data-act="ai-suggest" data-meal="${meal}">
-        <div class="ai-cta-icon"><i data-lucide="sparkles"></i></div>
-        <div class="grow"><b>${MEALS[meal]} nên ăn gì?</b><span>AI gợi ý món vừa đủ ${Math.max(0, mealBudget(meal).kcal)} kcal để không vỡ kế hoạch</span></div>
-        <i data-lucide="chevron-right"></i>
-    </button>
+    ${scanHero()}
 
     <div class="card">
         <div class="card-title">Năng lượng hôm nay <small>${t.kcal} kcal</small></div>
@@ -572,6 +586,14 @@ function renderToday() {
         </div>
         ${left < 0 ? `<button class="btn danger block" style="margin-top:10px" data-act="rescue"><i data-lucide="life-buoy"></i>Lỡ ăn quá? Nhờ AI chỉnh lại kế hoạch</button>` : ''}
     </div>
+
+    <button class="ai-cta" data-act="ai-suggest" data-meal="${meal}">
+        <div class="ai-cta-icon"><i data-lucide="sparkles"></i></div>
+        <div class="grow"><b>${MEALS[meal]} nên ăn gì?</b><span>AI gợi ý món vừa đủ ${Math.max(0, mealBudget(meal).kcal)} kcal để không vỡ kế hoạch</span></div>
+        <i data-lucide="chevron-right"></i>
+    </button>
+
+    ${goalHero()}
 
     <div class="card">
         <div class="card-title">Vận động hôm nay <small>${fmtDay(iso)}</small></div>
@@ -1034,16 +1056,23 @@ function openFoodAdd(meal) {
 }
 
 // Chụp ảnh món ăn → AI ước tính calo
-async function scanFood() {
-    const file = await pickImage();
+async function scanFood(camera = false) {
+    const file = await pickImage(camera);
     if (!file) return;
-    const dataUrl = await compressImage(file, 800, 0.7);
+    let dataUrl;
+    try { dataUrl = await compressImage(file, 800, 0.7); } catch (e) { return toast('Không đọc được ảnh này, thử ảnh khác nhé'); }
+    await analyzeFood(dataUrl);
+}
+
+async function analyzeFood(dataUrl) {
     openSheet(`${sheetHead('Nhận diện món ăn')}<img src="${dataUrl}" style="width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:16px">
         <div id="scan-out"><div class="loading-box"><span class="spinner dark"></span>AI đang phân tích…</div></div>`);
+    const out = $('#scan-out');
     const prompt = `Bạn là chuyên gia dinh dưỡng. Nhìn ảnh bữa ăn, ước lượng: tên chung (name), tổng khối lượng gram (weight), tổng kcal, macro p/c/f (gram), và danh sách thành phần.
 Trả về JSON: {"name":"","weight":0,"kcal":0,"macros":{"p":0,"c":0,"f":0},"items":[{"name":"","weight":0,"kcal":0}],"advice":"1 câu nhận xét cho người giảm cân"}`;
     try {
         const r = await gemini([{ text: prompt }, { inlineData: splitDataUrl(dataUrl) }], { temperature: 0.3 });
+        if ($('#scan-out') !== out) return; // đã mở bảng khác trong lúc chờ
         const meal = currentMeal();
         $('#scan-out').innerHTML = `<div class="card" style="margin-top:12px">
             <label class="field"><span>Tên món</span><input class="input" id="sc-name" value="${esc(r.name)}"></label>
@@ -1066,7 +1095,14 @@ Trả về JSON: {"name":"","weight":0,"kcal":0,"macros":{"p":0,"c":0,"f":0},"it
             }
             closeSheet(); toast('Đã thêm vào nhật ký'); render();
         };
-    } catch (e) { $('#scan-out').innerHTML = `<p>${esc(aiErrorText(e))}</p>`; }
+    } catch (e) {
+        if ($('#scan-out') !== out) return;
+        const keyErr = e.message === 'NO_KEY' || e.message === 'BAD_KEY';
+        out.innerHTML = `<p>${esc(aiErrorText(e))}</p><div class="grid2">
+            <button class="btn outline" data-act="food-add-today">Nhập tay</button>
+            <button class="btn" id="sc-retry">${keyErr ? 'Nhập API Key' : 'Thử lại'}</button></div>`;
+        $('#sc-retry').onclick = () => keyErr ? openProfile() : analyzeFood(dataUrl);
+    }
 }
 
 // ---------- Ảnh mục tiêu ----------
@@ -1779,7 +1815,9 @@ const actions = {
     },
     'ai-dayplan': () => aiDayPlan(),
     'rescue': () => openRescue(),
-    'scan': () => scanFood(),
+    'scan': (d) => scanFood(d.src === 'camera'),
+    'food-add-today': () => { ui.foodDay = todayKey(); openFoodAdd(currentMeal()); },
+    'profile': () => openProfile(),
     'food-day': (d) => { ui.foodDay = d.day; render(); },
     'food-add': (d) => openFoodAdd(d.meal),
     'food-toggle': (d) => { const it = (state.food.log[ui.view === 'food' ? ui.foodDay : todayKey()] || []).find((x) => x.id === d.id); if (it) { it.status = it.status === 'eaten' ? 'plan' : 'eaten'; save('food'); render(); } },
