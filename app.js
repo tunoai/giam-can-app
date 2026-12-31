@@ -334,35 +334,45 @@ function cleanFalKey(raw) {
     return joined ? `${joined[1]}:${joined[2]}` : k;
 }
 const FAL_KEY_ERRORS = ['FAL_FORMAT', 'FAL_WRONG'];
-const FAL_LLM_MODELS = ['google/gemini-2.5-flash', 'google/gemini-3.8-flash'];
+// Thử lần lượt; think: model bắt buộc bật suy luận
+const FAL_LLM_MODELS = [
+    { id: 'google/gemini-3.8-flash', think: true },
+    { id: 'google/gemini-3.1-flash-lite', think: false },
+    { id: 'openai/gpt-6-luna', think: false }
+];
 async function falText(parts, { json = true, temperature = 0.7, key = FAL_KEY } = {}) {
     if (!/^[^:]+:[^:]+$/.test(key)) throw new Error('FAL_FORMAT');
     const images = parts.filter((p) => p.inlineData).map((p) => `data:${p.inlineData.mimeType};base64,${p.inlineData.data}`);
     const prompt = parts.map((p) => p.text || '').join('\n') + (json ? '\nChỉ trả về đúng JSON, không thêm chữ nào khác.' : '');
-    let lastErr = null;
-    for (const model of FAL_LLM_MODELS) {
+    const errs = [];
+    // model đổi yêu cầu về suy luận → gọi lại chính nó với thiết lập ngược lại
+    const queue = FAL_LLM_MODELS.map((m) => ({ ...m }));
+    while (queue.length) {
+        const m = queue.shift();
         try {
             const res = await fetch(`https://fal.run/openrouter/router${images.length ? '/vision' : ''}`, {
                 method: 'POST',
                 headers: { 'Authorization': `Key ${key}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ model, prompt, temperature, ...(images.length ? { image_urls: images } : {}) })
+                body: JSON.stringify({ model: m.id, reasoning: m.think, prompt, temperature, ...(images.length ? { image_urls: images } : {}) })
             });
             const out = await res.json().catch(() => ({}));
             if (!res.ok) {
                 const msg = typeof out.detail === 'string' ? out.detail : out.detail?.[0]?.msg || `HTTP ${res.status}`;
                 if (/balance|locked/i.test(msg)) throw new Error('FAL_BALANCE');
                 if (res.status === 401) throw new Error('FAL_WRONG');
-                throw new Error(`fal.ai (${res.status}): ${msg}`);
+                if (/reasoning/i.test(msg) && !m.again) queue.unshift({ id: m.id, think: !m.think, again: true });
+                throw new Error(`fal.ai (${res.status}, ${m.id}): ${msg}`);
             }
             const text = String(out.output || '').trim();
             if (!text) throw new Error('fal.ai không trả về nội dung');
             return json ? JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) : text;
         } catch (e) {
             if (e.message === 'FAL_WRONG' || e.message === 'FAL_BALANCE') throw e;
-            lastErr = e;
+            errs.push(e);
         }
     }
-    throw lastErr;
+    console.warn('fal.ai: mọi model đều lỗi', errs);
+    throw errs[0]; // lỗi của model chính nói đúng nguyên nhân nhất
 }
 // Có key fal.ai thì dùng fal.ai; lỗi mà có thêm key Gemini thì chuyển sang Gemini
 async function askAI(parts, opts) {
