@@ -285,6 +285,8 @@ function isPlannedRunDay(iso) {
 
 // ---------- Gemini AI ----------
 let GEMINI_KEY = localStorage.getItem('gemini_api_key') || '';
+let FAL_KEY = localStorage.getItem('fal_api_key') || '';
+const hasAI = () => !!(FAL_KEY || GEMINI_KEY);
 const TEXT_MODELS = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.0-flash'];
 const IMAGE_MODELS = ['gemini-2.5-flash-image', 'gemini-2.5-flash-image-preview', 'gemini-2.0-flash-preview-image-generation'];
 
@@ -324,8 +326,49 @@ async function gemini(parts, { json = true, temperature = 0.7, models = TEXT_MOD
     throw lastErr || new Error('Không kết nối được Gemini');
 }
 
+// ---------- fal.ai: đọc ảnh và viết chữ (qua OpenRouter) ----------
+const FAL_LLM_MODELS = ['google/gemini-2.5-flash', 'google/gemini-3.8-flash'];
+async function falText(parts, { json = true, temperature = 0.7, key = FAL_KEY } = {}) {
+    const images = parts.filter((p) => p.inlineData).map((p) => `data:${p.inlineData.mimeType};base64,${p.inlineData.data}`);
+    const prompt = parts.map((p) => p.text || '').join('\n') + (json ? '\nChỉ trả về đúng JSON, không thêm chữ nào khác.' : '');
+    let lastErr = null;
+    for (const model of FAL_LLM_MODELS) {
+        try {
+            const res = await fetch(`https://fal.run/openrouter/router${images.length ? '/vision' : ''}`, {
+                method: 'POST',
+                headers: { 'Authorization': `Key ${key}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ model, prompt, temperature, ...(images.length ? { image_urls: images } : {}) })
+            });
+            const out = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                const msg = typeof out.detail === 'string' ? out.detail : out.detail?.[0]?.msg || `HTTP ${res.status}`;
+                if (/balance|locked/i.test(msg)) throw new Error('FAL_BALANCE');
+                if (res.status === 401 || res.status === 403) throw new Error('BAD_KEY');
+                throw new Error('fal.ai: ' + msg);
+            }
+            const text = String(out.output || '').trim();
+            if (!text) throw new Error('fal.ai không trả về nội dung');
+            return json ? JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) : text;
+        } catch (e) {
+            if (e.message === 'BAD_KEY' || e.message === 'FAL_BALANCE') throw e;
+            lastErr = e;
+        }
+    }
+    throw lastErr;
+}
+// Có key fal.ai thì dùng fal.ai; lỗi mà có thêm key Gemini thì chuyển sang Gemini
+async function askAI(parts, opts) {
+    if (!FAL_KEY) return gemini(parts, opts);
+    try { return await falText(parts, opts); } catch (e) {
+        if (!GEMINI_KEY) throw e;
+        console.warn('fal.ai lỗi, chuyển sang Gemini', e);
+        return gemini(parts, opts);
+    }
+}
+
 function aiErrorText(e) {
-    if (e.message === 'NO_KEY') return 'Chưa có Gemini API Key. Vào ảnh đại diện (góc trên) để nhập key.';
+    if (e.message === 'FAL_BALANCE') return 'Tài khoản fal.ai hết tiền hoặc bị khoá. Vào fal.ai nạp thêm rồi thử lại.';
+    if (e.message === 'NO_KEY') return 'Chưa có API Key. Vào ảnh đại diện (góc trên) để nhập key fal.ai hoặc Gemini.';
     if (e.message === 'BAD_KEY') return 'API Key không hợp lệ. Kiểm tra lại trong Cài đặt.';
     return 'AI đang lỗi: ' + e.message;
 }
@@ -529,7 +572,7 @@ function scanHero() {
             <button class="btn" data-act="scan" data-src="gallery"><i data-lucide="image"></i>Chọn ảnh</button>
             <button class="btn" data-act="food-add-today"><i data-lucide="pencil"></i>Nhập tay</button>
         </div>
-        ${GEMINI_KEY ? '' : `<button class="scan-key" data-act="profile"><i data-lucide="key-round"></i><span class="grow">Cần Gemini API Key để quét. Chạm để nhập</span><i data-lucide="chevron-right"></i></button>`}
+        ${hasAI() ? '' : `<button class="scan-key" data-act="profile"><i data-lucide="key-round"></i><span class="grow">Cần API Key fal.ai để quét. Chạm để nhập</span><i data-lucide="chevron-right"></i></button>`}
     </div>`;
 }
 
@@ -768,7 +811,6 @@ const STYLES = {
 const CARD_TONES = ['#fff1e6', '#e8f5ef', '#eef2ff', '#fff7d6', '#fde8ef'];
 
 // --- Ảnh món ăn: fal.ai (ưu tiên) hoặc Gemini; lưu bộ nhớ đệm theo tên món ---
-let FAL_KEY = localStorage.getItem('fal_api_key') || '';
 const foodImgCache = (() => { try { return JSON.parse(localStorage.getItem('fitlife_food_imgs') || '{}'); } catch (e) { return {}; } })();
 const foodImgPending = {};
 function cacheFoodImg(name, url) {
@@ -873,7 +915,7 @@ function suggestResultHtml(r) {
             <button class="btn sm" data-act="sg-pick" data-i="${i}" data-status="eaten">Ăn món này</button></div>
         </div></div>`;
     }).join('') + (r.note ? `<p class="small muted" style="text-align:center">${esc(r.note)}</p>` : '') +
-        (r.mine ? '' : '') + (r.offline ? `<p class="small muted" style="text-align:center">Gợi ý từ danh sách món có sẵn. Nhập Gemini API Key để AI gợi ý theo đúng khẩu vị bạn.</p>` : '') +
+        (r.mine ? '' : '') + (r.offline ? `<p class="small muted" style="text-align:center">Gợi ý từ danh sách món có sẵn. Nhập API Key fal.ai để AI gợi ý theo đúng khẩu vị bạn.</p>` : '') +
         (!r.mine && !FAL_KEY && !GEMINI_KEY ? `<p class="small muted" style="text-align:center">Nhập fal.ai hoặc Gemini API Key trong Cài đặt để hiện ảnh món ăn.</p>` : '');
 }
 
@@ -918,7 +960,7 @@ async function runSuggest() {
     if (suggestUI.result) suggestUI.shown.push(...toArr(suggestUI.result.options).map((o) => o.libK || o.name));
     const b = mealBudget(suggestUI.meal);
     if (suggestUI.style === 'mine') { suggestUI.result = librarySuggest(b.kcal); drawSuggest(); $('#sheet-body').scrollTop = 0; return; }
-    if (!GEMINI_KEY) { suggestUI.result = offlineSuggest(suggestUI.meal, suggestUI.where, suggestUI.style, b.kcal); drawSuggest(); $('#sheet-body').scrollTop = 0; return; }
+    if (!hasAI()) { suggestUI.result = offlineSuggest(suggestUI.meal, suggestUI.where, suggestUI.style, b.kcal); drawSuggest(); $('#sheet-body').scrollTop = 0; return; }
     suggestUI.loading = true; suggestUI.error = ''; drawSuggest();
     const eatenToday = (state.food.log[todayKey()] || []).map((i) => `${MEALS[i.meal]}: ${i.name} (${i.kcal} kcal, ${i.status === 'eaten' ? 'đã ăn' : 'kế hoạch'})`);
     const runToday = isPlannedRunDay(todayKey()) && !runDoneOn(todayKey());
@@ -937,7 +979,7 @@ Quy tắc:
 - "desc" là 1 câu mô tả gợi cảm giác thèm (mùi, vị, độ giòn/mềm), tối đa 20 từ.
 Trả về JSON: {"options":[{"name":"tên món ngắn gọn","emoji":"1 emoji","desc":"","time":"VD 15 phút","price":"VD 40–50k","where":"nấu ở nhà / mua ở đâu","items":[{"name":"","amount":"","kcal":0}],"kcal":0,"protein":0,"carb":0,"fat":0,"tip":"mẹo giữ kế hoạch"}],"note":"1 câu động viên vui vẻ"}`;
     try {
-        suggestUI.result = await gemini([{ text: prompt }], { temperature: 1 });
+        suggestUI.result = await askAI([{ text: prompt }], { temperature: 1 });
     } catch (e) {
         suggestUI.error = aiErrorText(e) + ' Đang hiện gợi ý có sẵn.';
         suggestUI.result = offlineSuggest(suggestUI.meal, suggestUI.where, suggestUI.style, b.kcal);
@@ -948,7 +990,7 @@ Trả về JSON: {"options":[{"name":"tên món ngắn gọn","emoji":"1 emoji",
 
 // AI lên thực đơn cả ngày
 async function aiDayPlan() {
-    if (!GEMINI_KEY) { toast('Cần Gemini API Key để AI lên thực đơn.'); openProfile(); return; }
+    if (!hasAI()) { toast('Cần API Key để AI lên thực đơn.'); openProfile(); return; }
     openSheet(`${sheetHead('Thực đơn cả ngày')}<div class="loading-box"><span class="spinner dark"></span>AI đang lên thực đơn vừa ${T().kcal} kcal…</div>`);
     const log = dayLog();
     const eatenMeals = MEAL_ORDER.filter((m) => log.some((i) => i.meal === m && i.status === 'eaten'));
@@ -961,7 +1003,7 @@ Món Việt dễ nấu/dễ mua, khẩu phần cụ thể. Tránh lặp: ${recen
 Trả về JSON: {"meals":[{"meal":"b|l|s|d","name":"tên món kèm khẩu phần","kcal":0,"p":0,"c":0,"f":0}],"note":"lời khuyên ngắn"}
 Mã bữa: b=sáng, l=trưa, s=phụ, d=tối. Chỉ trả về các bữa: ${openMeals.join(',')}.`;
     try {
-        const r = await gemini([{ text: prompt }], { temperature: 0.8 });
+        const r = await askAI([{ text: prompt }], { temperature: 0.8 });
         const meals = toArr(r.meals).filter((m) => openMeals.includes(m.meal));
         const sum = meals.reduce((a, m) => a + num(m.kcal), 0);
         openSheet(`${sheetHead('Thực đơn cả ngày')}
@@ -1001,7 +1043,7 @@ Hôm nay đã ghi nhận ${eaten.kcal} kcal. Người dùng kể: "${text}".
 4) Gợi ý món cho các bữa tiếp theo.
 Trả về JSON: {"kcalEstimate":0,"p":0,"c":0,"f":0,"itemName":"tên ngắn của phần đã ăn","verdict":"","adjustments":[""],"nextMeals":[{"meal":"tên bữa","name":"món","kcal":0}],"encouragement":""}`;
         try {
-            const r = await gemini([{ text: prompt }], { temperature: 0.6 });
+            const r = await askAI([{ text: prompt }], { temperature: 0.6 });
             out.innerHTML = `<div class="card">
                 <div class="row between"><b>Ước tính: ${Math.round(num(r.kcalEstimate))} kcal</b><span class="badge accent">${esc(r.itemName || '')}</span></div>
                 <p>${esc(r.verdict)}</p>
@@ -1071,7 +1113,7 @@ async function analyzeFood(dataUrl) {
     const prompt = `Bạn là chuyên gia dinh dưỡng. Nhìn ảnh bữa ăn, ước lượng: tên chung (name), tổng khối lượng gram (weight), tổng kcal, macro p/c/f (gram), và danh sách thành phần.
 Trả về JSON: {"name":"","weight":0,"kcal":0,"macros":{"p":0,"c":0,"f":0},"items":[{"name":"","weight":0,"kcal":0}],"advice":"1 câu nhận xét cho người giảm cân"}`;
     try {
-        const r = await gemini([{ text: prompt }, { inlineData: splitDataUrl(dataUrl) }], { temperature: 0.3 });
+        const r = await askAI([{ text: prompt }, { inlineData: splitDataUrl(dataUrl) }], { temperature: 0.3 });
         if ($('#scan-out') !== out) return; // đã mở bảng khác trong lúc chờ
         const meal = currentMeal();
         $('#scan-out').innerHTML = `<div class="card" style="margin-top:12px">
@@ -1807,15 +1849,18 @@ function openProfile() {
             <label class="field"><span>Ghi chú cho AI</span><input class="input" id="pf-notes" value="${esc(p.notes)}" placeholder="VD: trưa ăn ở công ty, tối nấu ở nhà"></label>
         </div>
         <div class="card">
-            <div class="card-title">Gemini API Key <small>${GEMINI_KEY ? '✅ Đã cài' : '⚠️ Chưa có'}</small></div>
+            <div class="card-title">fal.ai API Key <small>${FAL_KEY ? '✅ Đã cài' : '⚠️ Chưa có'}</small></div>
+            <div class="row"><input class="input grow" id="pf-fal" type="password" placeholder="Dán fal.ai key…" value="${esc(FAL_KEY)}" autocomplete="off">
+            <button class="btn ghost" id="pf-fal-test">Kiểm tra</button></div>
+            <p class="small" id="pf-fal-out" style="margin:8px 0 0" hidden></p>
+            <a class="small" href="https://fal.ai/dashboard/keys" target="_blank" rel="noopener" style="display:inline-block;margin-top:8px;color:var(--primary)">Lấy key ở fal.ai ↗</a>
+            <p class="small muted" style="margin-bottom:0">Dùng cho quét món, gợi ý món, thực đơn và ảnh món. fal.ai trừ tiền theo lượt dùng. Key chỉ lưu trên máy này.</p>
+        </div>
+        <div class="card">
+            <div class="card-title">Gemini API Key <small>${GEMINI_KEY ? '✅ Đã cài' : 'Tuỳ chọn, dự phòng'}</small></div>
             <input class="input" id="pf-key" type="password" placeholder="Dán API Key…" value="${esc(GEMINI_KEY)}" autocomplete="off">
             <a class="small" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="display:inline-block;margin-top:8px;color:var(--primary)">Lấy API Key miễn phí ↗</a>
             <p class="small muted" style="margin-bottom:0">Key chỉ lưu trên máy này, không đồng bộ lên Cloud.</p>
-        </div>
-        <div class="card">
-            <div class="card-title">fal.ai API Key <small>${FAL_KEY ? '✅ Đã cài' : 'Tuỳ chọn'}</small></div>
-            <input class="input" id="pf-fal" type="password" placeholder="Dán fal.ai key để tạo ảnh món ăn…" value="${esc(FAL_KEY)}" autocomplete="off">
-            <p class="small muted" style="margin-bottom:0">Dùng để vẽ ảnh minh hoạ món ăn trong phần gợi ý. Key chỉ lưu trên máy này.</p>
         </div>
         <button class="btn block" id="pf-save">Lưu cài đặt</button>
         <div class="grid2" style="margin-top:10px">
@@ -1830,12 +1875,22 @@ function openProfile() {
         n.auto = $('#pf-auto').checked;
         if (n.auto) applyAutoTargets();
         else { n.kcalTarget = num($('#pf-kcal').value, 1800); n.proteinTarget = num($('#pf-p').value, 120); n.fatTarget = Math.round(n.kcalTarget * 0.25 / 9); n.carbTarget = Math.max(80, Math.round((n.kcalTarget - n.proteinTarget * 4 - n.fatTarget * 9) / 4)); }
-        FAL_KEY = $('#pf-fal').value.trim();
+        FAL_KEY = cleanFalKey();
         if (FAL_KEY) localStorage.setItem('fal_api_key', FAL_KEY); else localStorage.removeItem('fal_api_key');
         GEMINI_KEY = $('#pf-key').value.trim();
         if (GEMINI_KEY) localStorage.setItem('gemini_api_key', GEMINI_KEY); else localStorage.removeItem('gemini_api_key');
         save('user', 'profile', 'weight', 'nutrition');
         closeSheet(); toast('Đã lưu cài đặt'); render();
+    };
+    const cleanFalKey = () => $('#pf-fal').value.trim().replace(/^Key\s+/i, '');
+    $('#pf-fal-test').onclick = async () => {
+        const out = $('#pf-fal-out'), btn = $('#pf-fal-test'), key = cleanFalKey();
+        out.hidden = false;
+        if (!key) { out.textContent = 'Dán key vào ô trên trước đã.'; return; }
+        btn.disabled = true; out.textContent = 'Đang kiểm tra…';
+        try { await falText([{ text: 'Trả lời đúng một chữ: OK' }], { json: false, temperature: 0, key }); out.textContent = '✅ Key dùng được. Nhớ bấm Lưu cài đặt.'; }
+        catch (e) { out.textContent = '❌ ' + aiErrorText(e); }
+        btn.disabled = false;
     };
     $('#pf-export').onclick = () => {
         const data = {}; for (const k of SYNC_KEYS) data[k] = state[k];
