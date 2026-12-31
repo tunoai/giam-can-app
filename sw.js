@@ -1,6 +1,6 @@
 // Service worker: lưu sẵn vỏ app để mở nhanh và dùng được khi mất mạng
-const CACHE = 'fitlife-v14';
-const SHELL = ['./', 'index.html', 'style.css?v=10', 'data.js?v=11', 'food-db.js?v=6', 'app.js?v=11', 'manifest.json', 'icon-192.png', 'tung_chu_avatar.png'];
+const CACHE = 'fitlife-v15';
+const SHELL = ['./', 'index.html', 'style.css?v=11', 'data.js?v=11', 'food-db.js?v=6', 'app.js?v=12', 'manifest.json', 'icon-192.png', 'tung_chu_avatar.png'];
 
 self.addEventListener('install', (e) => {
     e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

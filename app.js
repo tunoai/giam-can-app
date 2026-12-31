@@ -1353,6 +1353,7 @@ function beep(freq = 880, ms = 160) {
     try {
         player.audio = player.audio || new (window.AudioContext || window.webkitAudioContext)();
         const ctx = player.audio, o = ctx.createOscillator(), g = ctx.createGain();
+        if (ctx.state !== 'running') ctx.resume(); // bị ngắt khi chuyển app
         o.frequency.value = freq; o.connect(g); g.connect(ctx.destination);
         g.gain.setValueAtTime(0.25, ctx.currentTime);
         g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + ms / 1000);
@@ -1373,32 +1374,43 @@ async function keepAwake() {
 }
 document.addEventListener('visibilitychange', () => { if (player.open && document.visibilityState === 'visible') keepAwake(); });
 
-function startPlayer({ title, phases, onDone }) {
+function startPlayer({ title, phases, onDone, live = false }) {
     closeSheet();
-    Object.assign(player, { open: true, title, phases, idx: -1, paused: false, onDone, lastBeep: -1 });
+    // live: buổi chạy tính theo giờ thật, kể cả lúc app bị ẩn
+    Object.assign(player, { open: true, live, title, phases, idx: -1, paused: false, onDone, lastBeep: -1 });
     beep(660, 80);
     keepAwake();
+    $('#player').innerHTML = '<div id="pl-video"></div><div id="pl-ui"></div>';
     $('#player').classList.add('open');
     gotoPhase(0);
     clearInterval(player.timer);
     player.timer = setInterval(tickPlayer, 250);
 }
-function gotoPhase(i) {
-    if (i >= player.phases.length) return finishPlayer(true);
+// late: số ms đã trôi qua của phần này (khi app vừa bị ẩn)
+function gotoPhase(i, late = 0) {
+    if (i >= player.phases.length) return finishPlayer(true, late);
     player.idx = Math.max(0, i);
     const p = player.phases[player.idx];
-    player.left = p.sec;
-    player.endAt = Date.now() + p.sec * 1000;
+    player.endAt = Date.now() + p.sec * 1000 - late;
+    player.left = Math.ceil((player.endAt - Date.now()) / 1000);
     player.lastBeep = -1;
     if (navigator.vibrate) navigator.vibrate(p.type === 'run' ? [300, 100, 300] : [200]);
     beep(p.type === 'run' ? 1046 : 784, 300);
-    speak(p.type === 'run' ? 'Bắt đầu chạy' : p.type === 'walk' ? 'Đi bộ' : p.name || p.label);
+    const dur = `${p.sec >= 60 ? Math.floor(p.sec / 60) + ' phút' : ''}${p.sec % 60 ? ` ${p.sec % 60} giây` : ''}`;
+    speak(p.type === 'run' ? `Bắt đầu chạy ${dur}` : p.type === 'walk' ? `Đi bộ ${dur}` : p.name || p.label);
     drawPlayer();
 }
 function tickPlayer() {
     if (!player.open || player.paused) return;
     const left = Math.ceil((player.endAt - Date.now()) / 1000);
-    if (left <= 0) { gotoPhase(player.idx + 1); return; }
+    if (left <= 0) {
+        let i = player.idx + 1, late = 0;
+        if (player.live) {
+            late = Math.max(0, Date.now() - player.endAt);
+            while (i < player.phases.length && late >= player.phases[i].sec * 1000) { late -= player.phases[i].sec * 1000; i++; }
+        }
+        return gotoPhase(i, late);
+    }
     if (left !== player.left) {
         player.left = left;
         if (left <= 3 && left !== player.lastBeep) { player.lastBeep = left; beep(660, 90); }
@@ -1414,9 +1426,9 @@ function updatePlayerTime() {
 }
 function drawPlayer() {
     const p = player.phases[player.idx], nx = player.phases[player.idx + 1];
-    const el = $('#player');
-    el.className = 'player open ph-' + (p.type || 'step');
-    el.innerHTML = `
+    $('#player').className = 'player open ph-' + (p.type || 'step') + ($('#pl-video').innerHTML ? ' has-video' : '');
+    // chỉ vẽ lại phần đồng hồ, video YouTube phía trên vẫn chạy tiếp
+    $('#pl-ui').innerHTML = `
         <div class="player-top"><button class="icon-btn" data-act="pl-close"><i data-lucide="x"></i></button>
             <span class="small" style="opacity:.8">${esc(player.title)}</span><span class="small" id="pl-total"></span></div>
         <div class="player-main">
@@ -1425,6 +1437,7 @@ function drawPlayer() {
             <div class="player-time" id="pl-time">${mmss(player.left)}</div>
             <div class="player-how">${esc(p.how || (p.type === 'run' ? 'Chạy chậm, vẫn nói chuyện được là đúng tốc độ.' : p.type === 'walk' ? 'Đi bộ nhanh, thở đều để hồi sức.' : p.type === 'warm' ? 'Đi bộ nhanh, vung tay tự nhiên để làm nóng người.' : p.type === 'cool' ? 'Đi bộ chậm dần, hít thở sâu. Xong thì giãn cơ bắp chân.' : ''))}</div>
             ${(STEP_MEDIA[p.name] || {}).yt ? `<button class="btn sm" style="background:rgba(255,255,255,.18)" data-act="video-pause" data-yt="${STEP_MEDIA[p.name].yt}"><i data-lucide="circle-play"></i>Xem video động tác</button>` : ''}
+            ${player.live ? `<button class="btn sm pl-yt-btn" data-act="pl-yt"><i data-lucide="tv"></i>Xem YouTube khi chạy</button>` : ''}
             <div class="player-next">${nx ? `Tiếp theo: ${esc(nx.name || nx.label)} · ${mmss(nx.sec)}` : 'Phần cuối cùng!'}</div>
         </div>
         <div class="small" style="text-align:center;opacity:.8">Phần ${player.idx + 1}/${player.phases.length}</div>
@@ -1442,7 +1455,45 @@ function togglePause() {
     else { player.paused = true; }
     drawPlayer();
 }
-function finishPlayer(completed) {
+// ---------- Xem YouTube ngay trong màn hình chạy ----------
+const ytRecent = () => { try { return toArr(JSON.parse(localStorage.getItem('fitlife_yt') || '[]')); } catch (e) { return []; } };
+function parseYoutube(link) {
+    let u;
+    try { u = new URL(/^https?:/i.test(link.trim()) ? link.trim() : 'https://' + link.trim()); } catch (e) { return null; }
+    const host = u.hostname.replace(/^(www|m|music)\./, '');
+    if (!['youtube.com', 'youtu.be', 'youtube-nocookie.com'].includes(host)) return null;
+    const id = host === 'youtu.be' ? u.pathname.slice(1).split('/')[0] : u.searchParams.get('v') || (/^\/(?:shorts|live|embed)\/([^/]+)/.exec(u.pathname) || [])[1];
+    const v = /^[\w-]{11}$/.test(id || '') ? id : '', list = /^[\w-]+$/.test(u.searchParams.get('list') || '') ? u.searchParams.get('list') : '';
+    return v || list ? { v, list } : null;
+}
+function openRunVideo() {
+    const recent = ytRecent();
+    $('#pl-video').innerHTML = `<div class="pl-yt-form">
+        <div class="row between"><b>Xem YouTube khi chạy</b><button class="icon-btn" data-act="pl-yt-close" aria-label="Đóng"><i data-lucide="x"></i></button></div>
+        <p class="small">Trong YouTube bấm Chia sẻ → Sao chép đường liên kết, rồi dán vào đây. Đồng hồ vẫn chạy.</p>
+        <div class="row"><input class="input grow" id="pl-yt-link" inputmode="url" autocomplete="off" placeholder="Dán link YouTube">
+        <button class="btn" data-act="pl-yt-go">Xem</button></div>
+        ${recent.length ? `<div class="chip-row" style="margin-top:10px">${recent.map((r, i) => `<button class="pl-yt-recent" data-act="pl-yt-recent" data-i="${i}">${r.v ? `<img src="https://i.ytimg.com/vi/${esc(r.v)}/mqdefault.jpg" alt="Video đã xem ${i + 1}">` : 'Danh sách phát'}</button>`).join('')}</div>` : ''}
+    </div>`;
+    $('#player').classList.add('has-video');
+    icons();
+}
+function playRunVideo(r) {
+    if (!r) return toast('Link YouTube chưa đúng, thử dán lại nhé');
+    localStorage.setItem('fitlife_yt', JSON.stringify([r, ...ytRecent().filter((x) => x.v !== r.v || x.list !== r.list)].slice(0, 6)));
+    const q = `autoplay=1&playsinline=1&rel=0${r.list ? `&list=${encodeURIComponent(r.list)}` : ''}`;
+    $('#pl-video').innerHTML = `<div class="video-box"><iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(r.v || 'videoseries')}?${q}" title="YouTube"
+        referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>
+        <div class="row between"><button class="btn sm" data-act="pl-yt"><i data-lucide="link"></i>Đổi video</button><button class="btn sm" data-act="pl-yt-close"><i data-lucide="x"></i>Tắt video</button></div>`;
+    $('#player').classList.add('has-video');
+    icons();
+}
+function closeRunVideo() {
+    $('#pl-video').innerHTML = '';
+    $('#player').classList.remove('has-video');
+}
+
+function finishPlayer(completed, late = 0) {
     clearInterval(player.timer);
     player.open = false;
     $('#player').classList.remove('open');
@@ -1450,7 +1501,7 @@ function finishPlayer(completed) {
     try { player.wake && player.wake.release(); } catch (e) { /* bỏ qua */ }
     if (completed) { beep(1046, 500); speak('Hoàn thành. Giỏi lắm!'); }
     const cb = player.onDone; player.onDone = null;
-    if (cb) cb(completed);
+    if (cb) cb(completed, late);
     else if (pendingRender) requestRender();
 }
 
@@ -1458,9 +1509,9 @@ function startRun(id) {
     const s = RUN_PLAN.find((x) => x.id === id);
     const startedAt = Date.now();
     startPlayer({
-        title: `Tuần ${s.week} · Buổi ${s.day}`, phases: s.phases,
-        onDone: (completed) => {
-            const mins = Math.max(1, Math.round((Date.now() - startedAt) / 60000));
+        title: `Tuần ${s.week} · Buổi ${s.day}`, phases: s.phases, live: true,
+        onDone: (completed, late = 0) => {
+            const mins = Math.max(1, Math.round((Date.now() - late - startedAt) / 60000));
             if (completed || confirm('Dừng sớm. Vẫn ghi lại buổi chạy này?')) openRunLog(s.id, mins);
             else render();
         }
@@ -1840,6 +1891,10 @@ const actions = {
     'routine': (d) => openRoutine(d.id),
     'routine-start': (d) => startRoutine(d.id),
     'pl-pause': () => togglePause(),
+    'pl-yt': () => openRunVideo(),
+    'pl-yt-go': () => playRunVideo(parseYoutube($('#pl-yt-link').value)),
+    'pl-yt-recent': (d) => playRunVideo(ytRecent()[+d.i]),
+    'pl-yt-close': () => closeRunVideo(),
     'pl-next': () => gotoPhase(player.idx + 1),
     'pl-prev': () => gotoPhase(player.left < player.phases[player.idx].sec - 3 ? player.idx : player.idx - 1),
     'pl-close': () => { if (confirm('Dừng bài tập?')) finishPlayer(false); },

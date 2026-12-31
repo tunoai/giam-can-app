@@ -446,3 +446,15 @@ textarea.input { height: auto; min-height: 72px; padding: 10px 14px; resize: non
 .scan-shutter [data-lucide] { width: 36px; height: 36px; }
 .scan-hero .btn { background: rgba(255,255,255,.16); }
 .scan-key { display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: var(--accent-soft); color: #9a3412; font-size: 13px; font-weight: 600; text-align: left; }
+
+/* ---------- Xem YouTube khi chạy ---------- */
+#pl-ui { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#pl-video .btn, .pl-yt-btn { background: rgba(255,255,255,.18); }
+#pl-video .icon-btn { background: rgba(255,255,255,.15); }
+.player #pl-video .video-box { width: 100%; }
+.player.has-video #pl-ui { margin-top: 12px; }
+.pl-yt-form .input { color: var(--text); }
+.pl-yt-form p { margin: 6px 0 10px; opacity: .9; }
+.pl-yt-recent { flex-shrink: 0; width: 112px; height: 63px; border-radius: 10px; overflow: hidden; background: rgba(255,255,255,.15); font-size: 12px; }
+.pl-yt-recent img { width: 100%; height: 100%; object-fit: cover; }
+.player.has-video .player-emoji, .player.has-video .player-how, .player.has-video .pl-yt-btn { display: none; }
